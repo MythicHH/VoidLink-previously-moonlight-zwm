@@ -552,6 +552,7 @@ private nonisolated final class TrackpadTouchSender: @unchecked Sendable {
     }
 }
 
+
 // MARK: - MultiFingerSwipeKeys
 //
 // Fallback for hosts without touchpad support (e.g. stock Sunshine on Linux).
@@ -604,8 +605,47 @@ final class MultiFingerSwipeKeys: NSObject {
     private var lastCentroid = CGPoint.zero
     private var fired = false
 
+    // ---- Debug overlay (set to false once everything works) ------------------
+    private static let debugOverlay = true
+    private weak var overlay: UILabel?
+    private var lastAction = "none yet"
+
     /// Call from the stream view's touchesBegan/Moved/Ended/Cancelled.
     @objc func handle(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
+        process(touches, event: event, in: view)
+        if Self.debugOverlay { showDebug(touches, event: event, in: view) }
+    }
+
+    private func showDebug(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
+        let features = LiGetHostFeatureFlags()
+        let hostHasTouchpad = features & UInt32(LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
+            || features & UInt32(LI_FF_TOUCHPAD_EVENTS) != 0
+        let all = event?.allTouches ?? touches
+        let fingers = all.filter {
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+        }.count
+        let label: UILabel
+        if let existing = overlay {
+            label = existing
+        } else {
+            label = UILabel(frame: CGRect(x: 12, y: 60, width: 440, height: 110))
+            label.numberOfLines = 0
+            label.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+            label.textColor = .white
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            label.isUserInteractionEnabled = false
+            view.addSubview(label)
+            overlay = label
+        }
+        label.text = "swipe fallback debug\n"
+            + "host touchpad support: \(hostHasTouchpad ? "YES (fallback off)" : "no (fallback on)")\n"
+            + "fingers now: \(fingers)  max: \(maxFingers)  fired: \(fired)\n"
+            + "moved: dx \(Int(lastCentroid.x - baseline.x))  dy \(Int(lastCentroid.y - baseline.y))\n"
+            + "last action: \(lastAction)"
+        view.bringSubviewToFront(label)
+    }
+
+    private func process(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
         let features = LiGetHostFeatureFlags()
         if features & UInt32(LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
             || features & UInt32(LI_FF_TOUCHPAD_EVENTS) != 0 {
@@ -659,7 +699,10 @@ final class MultiFingerSwipeKeys: NSObject {
 
         fired = true   // one action per touch sequence
         if let keys = Self.shortcut(fingers: maxFingers, direction: direction) {
+            lastAction = "\(maxFingers) fingers \(direction): SENT keys"
             Self.send(keys)
+        } else {
+            lastAction = "\(maxFingers) fingers \(direction): no binding"
         }
     }
 
