@@ -551,3 +551,162 @@ private nonisolated final class TrackpadTouchSender: @unchecked Sendable {
         }
     }
 }
+
+// MARK: - MultiFingerSwipeKeys
+//
+// Fallback for hosts without touchpad support (e.g. stock Sunshine on Linux).
+// Detects 3-5 finger swipes on the iPad and sends ordinary keyboard shortcuts,
+// which every Sunshine host understands. Does nothing when the host advertises
+// touchpad events, so fork hosts keep using the native path.
+//
+// Edit `shortcut(fingers:direction:)` below to match your desktop's shortcuts.
+// Key codes are Windows virtual-key codes, as Moonlight/Sunshine expect.
+
+@objc(MultiFingerSwipeKeys)
+final class MultiFingerSwipeKeys: NSObject {
+
+    // ---- Tunables -----------------------------------------------------------
+    private static let minimumFingers = 3
+    private static let thresholdPoints: CGFloat = 60   // travel needed while fingers are down
+    private static let releaseThresholdPoints: CGFloat = 30 // lower bar when the touches end or get cancelled
+    private static let axisBias: CGFloat = 1.5         // how "straight" a swipe must be
+
+    // ---- Key codes ----------------------------------------------------------
+    private enum VK {
+        static let tab: UInt16   = 0x09
+        static let left: UInt16  = 0x25
+        static let up: UInt16    = 0x26
+        static let right: UInt16 = 0x27
+        static let down: UInt16  = 0x28
+        static let win: UInt16   = 0x5B   // Super / Meta
+        static let ctrl: UInt16  = 0xA2   // Left Ctrl
+        static let alt: UInt16   = 0xA4   // Left Alt
+    }
+
+    private enum Direction { case left, right, up, down }
+
+    // ---- EDIT THIS: (finger count, swipe direction) -> keys pressed together --
+    // Swiping left means the fingers move left. Check your COSMIC shortcuts in
+    // Settings > Keyboard > Shortcuts and adjust; flip left/right if it feels backwards.
+    private static func shortcut(fingers: Int, direction: Direction) -> [UInt16]? {
+        switch (fingers, direction) {
+        case (3, .left):  return [VK.ctrl, VK.alt, VK.right]   // next workspace
+        case (3, .right): return [VK.ctrl, VK.alt, VK.left]    // previous workspace
+        case (4, .up):    return [VK.win]                      // launcher / overview
+        case (4, .left):  return [VK.alt, VK.tab]              // app switch
+        default:          return nil
+        }
+    }
+
+    // ---- State --------------------------------------------------------------
+    private var maxFingers = 0
+    private var baseline = CGPoint.zero
+    private var lastCentroid = CGPoint.zero
+    private var fired = false
+
+    /// Call from the stream view's touchesBegan/Moved/Ended/Cancelled.
+    @objc func handle(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
+        let features = LiGetHostFeatureFlags()
+        if features & UInt32(LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
+            || features & UInt32(LI_FF_TOUCHPAD_EVENTS) != 0 {
+            reset()
+            return
+        }
+
+        let all = event?.allTouches ?? touches
+        let active = all.filter {
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+        }
+        // All fingers gone (lifted, or iPadOS cancelled the touches): judge the
+        // gesture by where the fingers were last seen, with a lower bar.
+        guard !active.isEmpty else {
+            evaluate(at: lastCentroid, minimumDistance: Self.releaseThresholdPoints)
+            reset()
+            return
+        }
+
+        let centroid = Self.centroid(of: active, in: view)
+
+        // A finger was added: restart measuring from the new group position.
+        if active.count > maxFingers {
+            maxFingers = active.count
+            baseline = centroid
+            lastCentroid = centroid
+            return
+        }
+
+        // Ignore finger lifts (the centroid jumps).
+        guard active.count == maxFingers else { return }
+        lastCentroid = centroid
+        evaluate(at: centroid, minimumDistance: Self.thresholdPoints)
+    }
+
+    private func evaluate(at centroid: CGPoint, minimumDistance: CGFloat) {
+        guard maxFingers >= Self.minimumFingers, !fired else { return }
+
+        let dx = centroid.x - baseline.x
+        let dy = centroid.y - baseline.y
+        guard hypot(dx, dy) >= minimumDistance else { return }
+
+        let direction: Direction
+        if abs(dx) > abs(dy) * Self.axisBias {
+            direction = dx < 0 ? .left : .right
+        } else if abs(dy) > abs(dx) * Self.axisBias {
+            direction = dy < 0 ? .up : .down
+        } else {
+            return
+        }
+
+        fired = true   // one action per touch sequence
+        if let keys = Self.shortcut(fingers: maxFingers, direction: direction) {
+            Self.send(keys)
+        }
+    }
+
+    /// Call when the session ends or the touch handler is replaced.
+    @objc func reset() {
+        maxFingers = 0
+        fired = false
+        baseline = .zero
+        lastCentroid = .zero
+    }
+
+    // ---- Helpers ------------------------------------------------------------
+    private static func centroid(of touches: [UITouch], in view: UIView) -> CGPoint {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        for touch in touches {
+            let p = touch.location(in: view)
+            x += p.x
+            y += p.y
+        }
+        let n = CGFloat(touches.count)
+        return CGPoint(x: x / n, y: y / n)
+    }
+
+    private static func send(_ keys: [UInt16]) {
+        var flags: Int8 = 0
+        for k in keys {
+            flags |= modifierFlag(for: k)
+            sendKey(k, down: true, flags: flags)
+        }
+        for k in keys.reversed() {
+            sendKey(k, down: false, flags: flags)
+            flags &= ~modifierFlag(for: k)
+        }
+    }
+
+    private static func modifierFlag(for vk: UInt16) -> Int8 {
+        switch vk {
+        case VK.ctrl: return 0x02
+        case VK.alt:  return 0x04
+        case VK.win:  return 0x08
+        default:      return 0
+        }
+    }
+
+    private static func sendKey(_ vk: UInt16, down: Bool, flags: Int8) {
+        let action = down ? Int8(KEY_ACTION_DOWN) : Int8(KEY_ACTION_UP)
+        LiSendKeyboardEvent(Int16(bitPattern: 0x8000 | vk), action, flags)
+    }
+}
