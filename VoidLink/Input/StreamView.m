@@ -1357,7 +1357,7 @@ static CGFloat previousRollAngle = 0;
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     if (!swipeKeys) swipeKeys = [[MultiFingerSwipeKeys alloc] init];
-    [swipeKeys handle:touches event:event in:self];
+    if (touchMode != TouchModeNativeOnly) [swipeKeys handle:touches event:event in:self];
 #if TARGET_OS_TV
     return;
 #else
@@ -1533,7 +1533,7 @@ static CGFloat previousRollAngle = 0;
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
     if (!swipeKeys) swipeKeys = [[MultiFingerSwipeKeys alloc] init];
-    [swipeKeys handle:touches event:event in:self];
+    if (touchMode != TouchModeNativeOnly) [swipeKeys handle:touches event:event in:self];
 #if !TARGET_OS_TV
     
     if (touchMode == TouchModeNativeOnly) {
@@ -1703,7 +1703,7 @@ static CGFloat previousRollAngle = 0;
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
     if (!swipeKeys) swipeKeys = [[MultiFingerSwipeKeys alloc] init];
-    [swipeKeys handle:touches event:event in:self];
+    if (touchMode != TouchModeNativeOnly) [swipeKeys handle:touches event:event in:self];
 #if TARGET_OS_TV
     return;
 #else
@@ -1754,7 +1754,7 @@ static CGFloat previousRollAngle = 0;
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
     if (!swipeKeys) swipeKeys = [[MultiFingerSwipeKeys alloc] init];
-    [swipeKeys handle:touches event:event in:self];
+    if (touchMode != TouchModeNativeOnly) [swipeKeys handle:touches event:event in:self];
     [touchHandler touchesCancelled:touches withEvent:event];
 #if !TARGET_OS_TV
     if (touchMode == TouchModeNativeOnly) return; //This is a native touch oriented fork, in pure native touch mode, this call back method deals with native touch only.

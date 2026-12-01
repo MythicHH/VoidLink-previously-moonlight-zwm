@@ -375,6 +375,8 @@ enum SettingsItemID: String, Hashable, Identifiable {
     case pencilTick = "pencilTickStack"
     case pencilTickInterval = "pencilTickIntervalStack"
     case pencilTipOffset = "pencilTipOffsetStack"
+    case swipeShortcuts = "swipeShortcutsStack"
+    case swipeShortcutsEdit = "swipeShortcutsEditStack"
     case pressureCurve = "pressureCurveStack"
     case doubleTapShortcut = "doubleTapShortcutStack"
     case squeezeShortcut = "squeezeShortcutStack"
@@ -501,6 +503,8 @@ enum SettingsItemID: String, Hashable, Identifiable {
         case .pencilTick: return "Stroke Type"
         case .pencilTickInterval: return "Tick Interval"
         case .pencilTipOffset: return "Pencil Tip Offset"
+        case .swipeShortcuts: return "Swipe Shortcuts"
+        case .swipeShortcutsEdit: return "Edit Swipe Shortcuts"
         case .pressureCurve: return "Pressure Curve"
         case .doubleTapShortcut: return "Custom Double Tap Keyboard Shortcut"
         case .squeezeShortcut: return "Custom Squeeze Keyboard Shortcut"
@@ -1245,6 +1249,8 @@ final class SettingsItemRegistry: ObservableObject {
     let pencilTick = SettingsItemModel<Int>(id: .pencilTick, value: PencilTickMode.disabled.rawValue)
     let pencilTickInterval = SettingsItemModel<Double>(id: .pencilTickInterval, value: 1500)
     let pencilTipOffset = SettingsItemModel<Bool>(id: .pencilTipOffset, value: false)
+    let swipeShortcuts = SettingsItemModel<Bool>(id: .swipeShortcuts, value: true)
+    let swipeShortcutsEdit = SettingsItemModel<Bool>(id: .swipeShortcutsEdit, value: false)
     let pressureCurve = SettingsItemModel<Bool>(id: .pressureCurve, value: false)
     let doubleTapShortcut = SettingsItemModel<Bool>(id: .doubleTapShortcut, value: false)
     let squeezeShortcut = SettingsItemModel<Bool>(id: .squeezeShortcut, value: false)
@@ -1378,6 +1384,8 @@ final class SettingsItemRegistry: ObservableObject {
             pencilTick.objectWillChange,
             pencilTickInterval.objectWillChange,
             pencilTipOffset.objectWillChange,
+            swipeShortcuts.objectWillChange,
+            swipeShortcutsEdit.objectWillChange,
             pressureCurve.objectWillChange,
             doubleTapShortcut.objectWillChange,
             squeezeShortcut.objectWillChange,
@@ -1936,6 +1944,8 @@ final class SettingsSession: NSObject, ObservableObject {
         itemRegistry.pencilTickInterval.value = min(4000, max(1500, snapshot.pencilTickIntervalUs.doubleValue))
         itemRegistry.pencilTipOffset.value = abs(snapshot.pencilTipOffsetX.doubleValue) > 0.01
             || abs(snapshot.pencilTipOffsetY.doubleValue) > 0.01
+        itemRegistry.swipeShortcuts.value = SwipeKeysStore.shared.enabled
+        itemRegistry.swipeShortcutsEdit.value = false
 
         // MARK: Gestures
 
@@ -2634,6 +2644,24 @@ final class SettingsSession: NSObject, ObservableObject {
                 clampedTo: 0.05...3,
                 valueText: { _, model in "\(Int((model.value * 100).rounded()))%" },
                 isVisible: { $0.itemRegistry.touchMode.value == TouchMode.relative.rawValue && $0.itemRegistry.trackpadGestures.value == TrackpadGestureMode.nativeTrackpad.rawValue }
+            ),
+            toggleItem(
+                \.swipeShortcuts,
+                setValue: { _, model, newValue in
+                    model.value = newValue
+                    SwipeKeysStore.shared.enabled = newValue
+                },
+                isVisible: { $0.itemRegistry.touchMode.value != TouchMode.native.rawValue }
+            ),
+            toggleItem(
+                \.swipeShortcutsEdit,
+                setValue: { session, model, _ in
+                    // Acts as a button: open the editor and snap the switch back off.
+                    model.value = false
+                    session.presentSwipeShortcuts()
+                },
+                isVisible: { $0.itemRegistry.swipeShortcuts.value
+                    && $0.itemRegistry.touchMode.value != TouchMode.native.rawValue }
             ),
             toggleItem(
                 \.passthroughGestures,
@@ -8093,6 +8121,28 @@ extension SettingsViewController {
             viewBounds: view.bounds,
             safeAreaLayoutFrame: view.safeAreaLayoutGuide.layoutFrame
         )
+#endif
+    }
+}
+
+
+// MARK: - Swipe shortcuts editor
+
+@available(iOS 13.0, tvOS 13.0, *)
+extension SettingsSession {
+    fileprivate func presentSwipeShortcuts() {
+#if os(tvOS)
+        return
+#else
+        guard let presenter = presentingController else { return }
+        var top: UIViewController = presenter
+        while let presented = top.presentedViewController { top = presented }
+        let presenting = top
+        let host = UIHostingController(rootView: SwipeKeysSettingsView(onDone: { [weak presenting] in
+            presenting?.dismiss(animated: true)
+        }))
+        host.modalPresentationStyle = .pageSheet
+        presenting.present(host, animated: true)
 #endif
     }
 }

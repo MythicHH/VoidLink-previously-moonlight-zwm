@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// Sends native multi-touch gestures delegated by RelativeTouchHandler.
@@ -552,115 +553,252 @@ private nonisolated final class TrackpadTouchSender: @unchecked Sendable {
     }
 }
 
-
 // MARK: - MultiFingerSwipeKeys
 //
 // Fallback for hosts without touchpad support (e.g. stock Sunshine on Linux).
-// Detects 3-5 finger swipes on the iPad and sends ordinary keyboard shortcuts,
-// which every Sunshine host understands. Does nothing when the host advertises
-// touchpad events, so fork hosts keep using the native path.
+// Detects 3-5 finger swipes on the iPad TOUCHSCREEN and sends ordinary keyboard
+// shortcuts, which every Sunshine host understands. Does nothing when the host
+// advertises touchpad events, so fork hosts keep using the native path.
 //
-// Edit `shortcut(fingers:direction:)` below to match your desktop's shortcuts.
-// Key codes are Windows virtual-key codes, as Moonlight/Sunshine expect.
+// Configured from VoidLink's own settings screen ("Edit Swipe Shortcuts"): per finger
+// count and swipe direction you choose which shortcut is sent. Requires `import SwiftUI`
+// at the top of this file.
+//
+// Direction convention: "left" means the fingers move left, like dragging content.
 
-@objc(MultiFingerSwipeKeys)
-final class MultiFingerSwipeKeys: NSObject {
+// MARK: Model
 
-    // ---- Tunables -----------------------------------------------------------
-    private static let minimumFingers = 3
-    private static let thresholdPoints: CGFloat = 60   // travel needed while fingers are down
-    private static let releaseThresholdPoints: CGFloat = 30 // lower bar when the touches end or get cancelled
-    private static let axisBias: CGFloat = 1.5         // how "straight" a swipe must be
+enum SwipeKeysDirection: String, CaseIterable, Codable {
+    case left, right, up, down
 
-    // ---- Key codes ----------------------------------------------------------
-    private enum VK {
-        static let tab: UInt16   = 0x09
-        static let left: UInt16  = 0x25
-        static let up: UInt16    = 0x26
-        static let right: UInt16 = 0x27
-        static let down: UInt16  = 0x28
-        static let win: UInt16   = 0x5B   // Super / Meta
-        static let ctrl: UInt16  = 0xA2   // Left Ctrl
-        static let alt: UInt16   = 0xA4   // Left Alt
-    }
-
-    private enum Direction { case left, right, up, down }
-
-    // ---- EDIT THIS: (finger count, swipe direction) -> keys pressed together --
-    // Swiping left means the fingers move left. Check your COSMIC shortcuts in
-    // Settings > Keyboard > Shortcuts and adjust; flip left/right if it feels backwards.
-    private static func shortcut(fingers: Int, direction: Direction) -> [UInt16]? {
-        switch (fingers, direction) {
-        case (3, .left):  return [VK.ctrl, VK.alt, VK.right]   // next workspace
-        case (3, .right): return [VK.ctrl, VK.alt, VK.left]    // previous workspace
-        case (4, .up):    return [VK.win]                      // launcher / overview
-        case (4, .left):  return [VK.alt, VK.tab]              // app switch
-        default:          return nil
+    var title: String {
+        switch self {
+        case .left:  return "← Fingers move left"
+        case .right: return "→ Fingers move right"
+        case .up:    return "↑ Fingers move up"
+        case .down:  return "↓ Fingers move down"
         }
     }
 
-    // ---- State --------------------------------------------------------------
+    var shortTitle: String { rawValue }
+}
+
+struct SwipeKeysKeyDef {
+    let name: String
+    let vk: UInt16   // Windows virtual-key code, as Moonlight/Sunshine expect
+}
+
+enum SwipeKeysCatalog {
+    static let none = "None"
+
+    static let keys: [SwipeKeysKeyDef] = {
+        var list: [SwipeKeysKeyDef] = [
+            SwipeKeysKeyDef(name: "Left Arrow", vk: 0x25),
+            SwipeKeysKeyDef(name: "Right Arrow", vk: 0x27),
+            SwipeKeysKeyDef(name: "Up Arrow", vk: 0x26),
+            SwipeKeysKeyDef(name: "Down Arrow", vk: 0x28),
+            SwipeKeysKeyDef(name: "Tab", vk: 0x09),
+            SwipeKeysKeyDef(name: "Enter", vk: 0x0D),
+            SwipeKeysKeyDef(name: "Escape", vk: 0x1B),
+            SwipeKeysKeyDef(name: "Space", vk: 0x20),
+            SwipeKeysKeyDef(name: "Backspace", vk: 0x08),
+            SwipeKeysKeyDef(name: "Delete", vk: 0x2E),
+            SwipeKeysKeyDef(name: "Insert", vk: 0x2D),
+            SwipeKeysKeyDef(name: "Home", vk: 0x24),
+            SwipeKeysKeyDef(name: "End", vk: 0x23),
+            SwipeKeysKeyDef(name: "Page Up", vk: 0x21),
+            SwipeKeysKeyDef(name: "Page Down", vk: 0x22),
+            SwipeKeysKeyDef(name: "Print Screen", vk: 0x2C)
+        ]
+        for (index, letter) in "ABCDEFGHIJKLMNOPQRSTUVWXYZ".enumerated() {
+            list.append(SwipeKeysKeyDef(name: String(letter), vk: UInt16(0x41 + index)))
+        }
+        for digit in 0...9 {
+            list.append(SwipeKeysKeyDef(name: String(digit), vk: UInt16(0x30 + digit)))
+        }
+        for number in 1...12 {
+            list.append(SwipeKeysKeyDef(name: "F\(number)", vk: UInt16(0x6F + number)))
+        }
+        return list
+    }()
+
+    static let names: [String] = SwipeKeysCatalog.keys.map { $0.name }
+
+    static func vk(for name: String) -> UInt16? {
+        SwipeKeysCatalog.keys.first { $0.name == name }?.vk
+    }
+}
+
+struct SwipeKeysBinding: Codable, Equatable {
+    var enabled: Bool
+    var ctrl: Bool
+    var alt: Bool
+    var shift: Bool
+    var meta: Bool
+    var key: String
+
+    init(enabled: Bool = false, ctrl: Bool = false, alt: Bool = false,
+         shift: Bool = false, meta: Bool = false, key: String = SwipeKeysCatalog.none) {
+        self.enabled = enabled
+        self.ctrl = ctrl
+        self.alt = alt
+        self.shift = shift
+        self.meta = meta
+        self.key = key
+    }
+
+    /// Key codes in press order: modifiers first, then the main key.
+    var keyCodes: [UInt16] {
+        var codes: [UInt16] = []
+        if meta  { codes.append(0x5B) }   // Super / Windows
+        if ctrl  { codes.append(0xA2) }   // Left Ctrl
+        if alt   { codes.append(0xA4) }   // Left Alt
+        if shift { codes.append(0xA0) }   // Left Shift
+        if let vk = SwipeKeysCatalog.vk(for: key) { codes.append(vk) }
+        return codes
+    }
+
+    var summary: String {
+        guard enabled else { return "Off" }
+        var parts: [String] = []
+        if ctrl  { parts.append("Ctrl") }
+        if alt   { parts.append("Alt") }
+        if shift { parts.append("Shift") }
+        if meta  { parts.append("Super") }
+        if key != SwipeKeysCatalog.none { parts.append(key) }
+        return parts.isEmpty ? "Nothing selected" : parts.joined(separator: " + ")
+    }
+}
+
+// MARK: Settings store
+
+@available(iOS 13.0, tvOS 13.0, *)
+final class SwipeKeysStore: ObservableObject {
+    static let shared = SwipeKeysStore()
+
+    static let defaultThreshold: Double = 60
+    private static let defaultsKey = "MultiFingerSwipeKeys.settings.v1"
+
+    private struct Persisted: Codable {
+        var enabled: Bool
+        var threshold: Double
+        var debugOverlay: Bool
+        var bindings: [String: SwipeKeysBinding]
+    }
+
+    @Published var enabled: Bool { didSet { save() } }
+    @Published var threshold: Double { didSet { save() } }
+    @Published var debugOverlay: Bool { didSet { save() } }
+    @Published private(set) var bindings: [String: SwipeKeysBinding] { didSet { save() } }
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: SwipeKeysStore.defaultsKey),
+           let saved = try? JSONDecoder().decode(Persisted.self, from: data) {
+            enabled = saved.enabled
+            threshold = saved.threshold
+            debugOverlay = saved.debugOverlay
+            bindings = saved.bindings
+        } else {
+            enabled = true
+            threshold = SwipeKeysStore.defaultThreshold
+            debugOverlay = false
+            bindings = SwipeKeysStore.defaultBindings()
+        }
+    }
+
+    static func key(_ fingers: Int, _ direction: SwipeKeysDirection) -> String {
+        "\(fingers)-\(direction.rawValue)"
+    }
+
+    // Defaults follow the "dragging content" convention: fingers moving left reveal the
+    // workspace on the right. Change any of them in the settings screen.
+    private static func defaultBindings() -> [String: SwipeKeysBinding] {
+        [
+            key(3, .left):  SwipeKeysBinding(enabled: true, ctrl: true, alt: true, key: "Right Arrow"),
+            key(3, .right): SwipeKeysBinding(enabled: true, ctrl: true, alt: true, key: "Left Arrow"),
+            key(4, .up):    SwipeKeysBinding(enabled: true, meta: true),
+            key(4, .left):  SwipeKeysBinding(enabled: true, alt: true, key: "Tab")
+        ]
+    }
+
+    func binding(_ fingers: Int, _ direction: SwipeKeysDirection) -> SwipeKeysBinding {
+        bindings[SwipeKeysStore.key(fingers, direction)] ?? SwipeKeysBinding()
+    }
+
+    func setBinding(_ value: SwipeKeysBinding, fingers: Int, direction: SwipeKeysDirection) {
+        bindings[SwipeKeysStore.key(fingers, direction)] = value
+    }
+
+    func resetToDefaults() {
+        bindings = SwipeKeysStore.defaultBindings()
+        threshold = SwipeKeysStore.defaultThreshold
+        debugOverlay = false
+    }
+
+    private func save() {
+        let persisted = Persisted(enabled: enabled, threshold: threshold,
+                                  debugOverlay: debugOverlay, bindings: bindings)
+        if let data = try? JSONEncoder().encode(persisted) {
+            UserDefaults.standard.set(data, forKey: SwipeKeysStore.defaultsKey)
+        }
+    }
+}
+
+// MARK: Detector
+
+@available(iOS 13.0, tvOS 13.0, *)
+@objc(MultiFingerSwipeKeys)
+final class MultiFingerSwipeKeys: NSObject {
+
+    private static let minimumFingers = 3
+    private static let maximumFingers = 5
+    private static let clearDirectionRatio: CGFloat = 1.3   // one axis must beat the other by this much
+
     private var maxFingers = 0
     private var baseline = CGPoint.zero
     private var lastCentroid = CGPoint.zero
     private var fired = false
-
-    // ---- Debug overlay (set to false once everything works) ------------------
-    private static let debugOverlay = true
-    private weak var overlay: UILabel?
     private var lastAction = "none yet"
+
+    private weak var overlay: UILabel?
 
     /// Call from the stream view's touchesBegan/Moved/Ended/Cancelled.
     @objc func handle(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
         process(touches, event: event, in: view)
-        if Self.debugOverlay { showDebug(touches, event: event, in: view) }
+        updateDebugOverlay(touches, event: event, in: view)
     }
 
-    private func showDebug(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
+    /// Call when the session ends or the touch handler is replaced.
+    @objc func reset() {
+        maxFingers = 0
+        fired = false
+        baseline = .zero
+        lastCentroid = .zero
+    }
+
+    private static func hostHasTouchpadSupport() -> Bool {
         let features = LiGetHostFeatureFlags()
-        let hostHasTouchpad = features & UInt32(LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
+        return features & UInt32(LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
             || features & UInt32(LI_FF_TOUCHPAD_EVENTS) != 0
-        let all = event?.allTouches ?? touches
-        let fingers = all.filter {
-            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
-        }.count
-        let label: UILabel
-        if let existing = overlay {
-            label = existing
-        } else {
-            label = UILabel(frame: CGRect(x: 12, y: 60, width: 440, height: 110))
-            label.numberOfLines = 0
-            label.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-            label.textColor = .white
-            label.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-            label.isUserInteractionEnabled = false
-            view.addSubview(label)
-            overlay = label
-        }
-        label.text = "swipe fallback debug\n"
-            + "host touchpad support: \(hostHasTouchpad ? "YES (fallback off)" : "no (fallback on)")\n"
-            + "fingers now: \(fingers)  max: \(maxFingers)  fired: \(fired)\n"
-            + "moved: dx \(Int(lastCentroid.x - baseline.x))  dy \(Int(lastCentroid.y - baseline.y))\n"
-            + "last action: \(lastAction)"
-        view.bringSubviewToFront(label)
     }
 
     private func process(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
-        let features = LiGetHostFeatureFlags()
-        if features & UInt32(LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
-            || features & UInt32(LI_FF_TOUCHPAD_EVENTS) != 0 {
+        let store = SwipeKeysStore.shared
+        if !store.enabled || Self.hostHasTouchpadSupport() {
             reset()
             return
         }
 
+        let threshold = CGFloat(store.threshold)
         let all = event?.allTouches ?? touches
         let active = all.filter {
             $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
         }
-        // All fingers gone (lifted, or iPadOS cancelled the touches): judge the
-        // gesture by where the fingers were last seen, with a lower bar.
+
+        // All fingers gone (lifted, or iPadOS cancelled the touches): judge the gesture
+        // by where the fingers were last seen, with a lower bar.
         guard !active.isEmpty else {
-            evaluate(at: lastCentroid, minimumDistance: Self.releaseThresholdPoints)
+            evaluate(at: lastCentroid, minimumDistance: max(20, threshold * 0.5), waitForClearDirection: false)
             reset()
             return
         }
@@ -678,43 +816,40 @@ final class MultiFingerSwipeKeys: NSObject {
         // Ignore finger lifts (the centroid jumps).
         guard active.count == maxFingers else { return }
         lastCentroid = centroid
-        evaluate(at: centroid, minimumDistance: Self.thresholdPoints)
+        evaluate(at: centroid, minimumDistance: threshold, waitForClearDirection: true)
     }
 
-    private func evaluate(at centroid: CGPoint, minimumDistance: CGFloat) {
-        guard maxFingers >= Self.minimumFingers, !fired else { return }
+    private func evaluate(at centroid: CGPoint, minimumDistance: CGFloat, waitForClearDirection: Bool) {
+        guard maxFingers >= Self.minimumFingers, maxFingers <= Self.maximumFingers, !fired else { return }
 
         let dx = centroid.x - baseline.x
         let dy = centroid.y - baseline.y
-        guard hypot(dx, dy) >= minimumDistance else { return }
+        let ax = abs(dx)
+        let ay = abs(dy)
+        guard max(ax, ay) >= minimumDistance else { return }
 
-        let direction: Direction
-        if abs(dx) > abs(dy) * Self.axisBias {
+        // While the fingers are still down, wait until one axis clearly wins so a diagonal
+        // start can't pick the wrong direction. On release just take the dominant axis.
+        if waitForClearDirection && max(ax, ay) < Self.clearDirectionRatio * min(ax, ay) { return }
+
+        let direction: SwipeKeysDirection
+        if ax >= ay {
             direction = dx < 0 ? .left : .right
-        } else if abs(dy) > abs(dx) * Self.axisBias {
+        } else {
             direction = dy < 0 ? .up : .down
-        } else {
-            return
         }
 
-        fired = true   // one action per touch sequence
-        if let keys = Self.shortcut(fingers: maxFingers, direction: direction) {
-            lastAction = "\(maxFingers) fingers \(direction): SENT keys"
-            Self.send(keys)
+        fired = true   // one decision per touch sequence
+        let binding = SwipeKeysStore.shared.binding(maxFingers, direction)
+        let codes = binding.keyCodes
+        if binding.enabled && !codes.isEmpty {
+            lastAction = "\(maxFingers) fingers \(direction.shortTitle): sent \(binding.summary)"
+            Self.send(codes)
         } else {
-            lastAction = "\(maxFingers) fingers \(direction): no binding"
+            lastAction = "\(maxFingers) fingers \(direction.shortTitle): no shortcut set"
         }
     }
 
-    /// Call when the session ends or the touch handler is replaced.
-    @objc func reset() {
-        maxFingers = 0
-        fired = false
-        baseline = .zero
-        lastCentroid = .zero
-    }
-
-    // ---- Helpers ------------------------------------------------------------
     private static func centroid(of touches: Set<UITouch>, in view: UIView) -> CGPoint {
         var x: CGFloat = 0
         var y: CGFloat = 0
@@ -726,6 +861,8 @@ final class MultiFingerSwipeKeys: NSObject {
         let n = CGFloat(touches.count)
         return CGPoint(x: x / n, y: y / n)
     }
+
+    // MARK: Sending keys
 
     private static func send(_ keys: [UInt16]) {
         var flags: Int8 = 0
@@ -741,10 +878,11 @@ final class MultiFingerSwipeKeys: NSObject {
 
     private static func modifierFlag(for vk: UInt16) -> Int8 {
         switch vk {
-        case VK.ctrl: return 0x02
-        case VK.alt:  return 0x04
-        case VK.win:  return 0x08
-        default:      return 0
+        case 0xA0: return 0x01   // Shift
+        case 0xA2: return 0x02   // Ctrl
+        case 0xA4: return 0x04   // Alt
+        case 0x5B: return 0x08   // Super / Meta
+        default:   return 0
         }
     }
 
@@ -752,4 +890,143 @@ final class MultiFingerSwipeKeys: NSObject {
         let action = down ? Int8(KEY_ACTION_DOWN) : Int8(KEY_ACTION_UP)
         LiSendKeyboardEvent(Int16(bitPattern: 0x8000 | vk), action, flags)
     }
+
+    // MARK: Debug overlay (toggle in the settings screen)
+
+    private func updateDebugOverlay(_ touches: Set<UITouch>, event: UIEvent?, in view: UIView) {
+        guard SwipeKeysStore.shared.debugOverlay else {
+            overlay?.removeFromSuperview()
+            overlay = nil
+            return
+        }
+        let all = event?.allTouches ?? touches
+        let fingers = all.filter {
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+        }.count
+        let label: UILabel
+        if let existing = overlay, existing.superview === view {
+            label = existing
+        } else {
+            label = UILabel(frame: CGRect(x: 12, y: 60, width: 460, height: 110))
+            label.numberOfLines = 0
+            label.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+            label.textColor = .white
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            label.isUserInteractionEnabled = false
+            view.addSubview(label)
+            overlay = label
+        }
+        let hostText = Self.hostHasTouchpadSupport() ? "YES (fallback off)" : "no (fallback on)"
+        label.text = "swipe shortcuts debug\n"
+            + "host touchpad support: \(hostText)\n"
+            + "fingers now: \(fingers)  max: \(maxFingers)  decided: \(fired)\n"
+            + "moved: dx \(Int(lastCentroid.x - baseline.x))  dy \(Int(lastCentroid.y - baseline.y))\n"
+            + "last action: \(lastAction)"
+        view.bringSubviewToFront(label)
+    }
 }
+
+// MARK: Settings UI
+
+#if !os(tvOS)
+
+@available(iOS 13.0, *)
+struct SwipeKeysSettingsView: View {
+    @ObservedObject private var store = SwipeKeysStore.shared
+    private let onDone: () -> Void
+
+    init(onDone: @escaping () -> Void = {}) {
+        self.onDone = onDone
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(footer: Text("Only used when the host doesn't support touchpad events (for example stock Sunshine). Works with the touchscreen; iPadOS handles 3+ finger trackpad swipes itself and doesn't pass them to apps.")) {
+                    Toggle("Swipe shortcuts", isOn: $store.enabled)
+                }
+
+                ForEach([3, 4, 5], id: \.self) { fingers in
+                    Section(header: Text("\(fingers) fingers")) {
+                        ForEach(SwipeKeysDirection.allCases, id: \.self) { direction in
+                            NavigationLink(destination: SwipeKeysBindingEditor(fingers: fingers, direction: direction)) {
+                                HStack {
+                                    Text(direction.title)
+                                    Spacer()
+                                    Text(store.binding(fingers, direction).summary)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section(header: Text("Sensitivity"),
+                        footer: Text("How far the fingers must travel before the shortcut is sent. Smaller is more sensitive.")) {
+                    VStack(alignment: .leading) {
+                        Text("Swipe distance: \(Int(store.threshold)) pt")
+                        Slider(value: $store.threshold, in: 30...200, step: 5)
+                    }
+                }
+
+                Section {
+                    Toggle("Show debug overlay", isOn: $store.debugOverlay)
+                    Button("Reset to defaults") { store.resetToDefaults() }
+                }
+            }
+            .navigationBarTitle(Text("Swipe shortcuts"), displayMode: .inline)
+            .navigationBarItems(trailing: Button("Done", action: onDone))
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+    }
+}
+
+@available(iOS 13.0, *)
+struct SwipeKeysBindingEditor: View {
+    let fingers: Int
+    let direction: SwipeKeysDirection
+    @ObservedObject private var store = SwipeKeysStore.shared
+
+    private var binding: Binding<SwipeKeysBinding> {
+        Binding(
+            get: { store.binding(fingers, direction) },
+            set: { newValue in
+                let old = store.binding(fingers, direction)
+                var updated = newValue
+                // Changing a modifier or key on a disabled swipe turns it on.
+                let changedShortcut = updated.ctrl != old.ctrl || updated.alt != old.alt
+                    || updated.shift != old.shift || updated.meta != old.meta || updated.key != old.key
+                if updated.enabled == old.enabled && changedShortcut { updated.enabled = true }
+                store.setBinding(updated, fingers: fingers, direction: direction)
+            }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section(footer: Text("Sent to the host as a normal keyboard shortcut.")) {
+                Toggle("Enabled", isOn: binding.enabled)
+            }
+            Section(header: Text("Modifiers")) {
+                Toggle("Ctrl", isOn: binding.ctrl)
+                Toggle("Alt", isOn: binding.alt)
+                Toggle("Shift", isOn: binding.shift)
+                Toggle("Super / Windows", isOn: binding.meta)
+            }
+            Section(header: Text("Key")) {
+                Picker("Key", selection: binding.key) {
+                    Text("None (modifiers only)").tag(SwipeKeysCatalog.none)
+                    ForEach(SwipeKeysCatalog.names, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+            }
+            Section(header: Text("Result")) {
+                Text(binding.wrappedValue.summary)
+            }
+        }
+        .navigationBarTitle(Text("\(fingers) fingers, \(direction.shortTitle)"), displayMode: .inline)
+    }
+}
+
+#endif
