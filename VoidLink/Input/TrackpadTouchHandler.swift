@@ -672,7 +672,7 @@ final class MultiFingerSwipeKeys: NSObject {
     }
 
     // ---- Helpers ------------------------------------------------------------
-    private static func centroid(of touches: [UITouch], in view: UIView) -> CGPoint {
+    private static func centroid(of touches: Set<UITouch>, in view: UIView) -> CGPoint {
         var x: CGFloat = 0
         var y: CGFloat = 0
         for touch in touches {
